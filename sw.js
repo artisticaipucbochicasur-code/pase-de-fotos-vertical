@@ -3,6 +3,8 @@
 // =====================================
 
 const CACHE_IMAGENES = "anuncios-imagenes-v1";
+const URL_APP = new URL("fotos.html", self.registration.scope);
+const CACHE_APP = "decom-pwa-app:" + self.registration.scope;
 
 // Máximo de imágenes guardadas (al pasarse se borran las más antiguas).
 // 600 imágenes ≈ 100–150 MB con las fotos comprimidas que sube la app.
@@ -17,59 +19,74 @@ const ES_WEBVIEW_APK = /;\s*wv\)/.test((self.navigator && self.navigator.userAge
 // INSTALACIÓN DEL SERVICE WORKER
 // =====================================
 
-self.addEventListener("install", (event) => {
-
-    self.skipWaiting();
-
+self.addEventListener("install", event => {
+    event.waitUntil(self.skipWaiting());
 });
-
 
 
 // =====================================
 // ACTIVACIÓN DEL SERVICE WORKER
 // =====================================
 
-self.addEventListener("activate", (event) => {
-
-    event.waitUntil(
-
-        (async()=>{
-
-            await self.clients.claim();
-
-
-            const cacheNames = await caches.keys();
-
-
-            await Promise.all(
-
-                cacheNames.map(cache => {
-
-
-                    // ⚠️ Conservamos imágenes de anuncios
-
-                    if(cache === CACHE_IMAGENES){
-
-                        return;
-
-                    }
-
-
-                    return caches.delete(cache);
-
-
-                })
-
-            );
-
-
-        })()
-
-    );
-
+self.addEventListener("activate", event => {
+    event.waitUntil(self.clients.claim());
 });
 
 
+// =====================================
+// DOCUMENTO Y RECURSOS DE LA APP
+// =====================================
+
+async function respaldarApp(event, clave, descargar){
+    let respuesta;
+    try{
+        respuesta = await descargar();
+        if(respuesta.ok){
+            const copia = respuesta.clone();
+            event.waitUntil(
+                caches.open(CACHE_APP)
+                    .then(cache => cache.put(clave, copia))
+                    .catch(error => console.debug("No se pudo guardar el respaldo de la PWA:", error))
+            );
+            return respuesta;
+        }
+        if(respuesta.status < 500) return respuesta;
+    }catch(error){
+        const respaldo = await caches.match(clave, {cacheName: CACHE_APP});
+        if(respaldo) return respaldo;
+        throw error;
+    }
+
+    return (await caches.match(clave, {cacheName: CACHE_APP})) || respuesta;
+}
+
+async function descargarPaginaApp(){
+    const url = new URL(URL_APP);
+    url.searchParams.set("_decom_red", Date.now().toString());
+    const respuesta = await fetch(url, {cache: "no-store", mode: "same-origin"});
+
+    const tipo = respuesta.headers.get("Content-Type") || "";
+    const version = respuesta.headers.get("ETag") || respuesta.headers.get("Last-Modified");
+    if(!respuesta.ok || !version || !tipo.includes("text/html")) return respuesta;
+
+    // Identifica la versión que recibió esta ventana, incluso si se abre
+    // desde el respaldo sin conexión o hay otras ventanas del mismo sitio.
+    const versionCodificada = encodeURIComponent(version);
+    const html = (await respuesta.text()).replaceAll(
+        "?_decom_recurso=publicado",
+        "?_decom_recurso=" + versionCodificada
+    );
+    const meta = '<meta name="decom-version-pwa" content="' + versionCodificada + '">';
+    const headers = new Headers(respuesta.headers);
+    headers.delete("Content-Encoding");
+    headers.delete("Content-Length");
+    headers.delete("ETag");
+    return new Response(html.replace(/<head(?:\s[^>]*)?>/i, cabecera => cabecera + meta), {
+        status: respuesta.status,
+        statusText: respuesta.statusText,
+        headers
+    });
+}
 
 
 // =====================================
@@ -203,6 +220,19 @@ self.addEventListener("fetch", (event)=>{
 
     }
 
+
+    const ruta = new URL(url);
+    if(request.mode === "navigate" && ruta.origin === URL_APP.origin && ruta.pathname === URL_APP.pathname){
+        event.respondWith(respaldarApp(event, URL_APP.href, descargarPaginaApp));
+        return;
+    }
+
+    if(url.startsWith(self.registration.scope) &&
+        (request.destination === "script" || request.destination === "style")){
+        ruta.searchParams.delete("_decom_recurso");
+        event.respondWith(respaldarApp(event, ruta.href, () => fetch(request, {cache: "no-cache"})));
+        return;
+    }
 
     // En la APK la caché de imágenes la hace la app Android.
 

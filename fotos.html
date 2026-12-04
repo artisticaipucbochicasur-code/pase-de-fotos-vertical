@@ -33,9 +33,92 @@ window.setInterval=function(fn,ms){if(typeof fn!=='function'||!(ms<10000))return
 window.decomEsc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
 })();
 </script>
+<script id="decom-actualizacion-pwa">
+(() => {
+    const rutaApp = new URL("fotos.html", document.baseURI);
+    const versionActual = document.querySelector('meta[name="decom-version-pwa"]')?.content || "";
+    const parametroVersion = "_decom_version";
+    const parametroRecarga = "_decom_recarga";
+    const direccion = new URL(location.href);
+    let consulta = null;
+    let actualizacionWorker = null;
+    let recargando = false;
+
+    if(versionActual && direccion.searchParams.get(parametroVersion) === versionActual){
+        direccion.searchParams.delete(parametroVersion);
+        direccion.searchParams.delete(parametroRecarga);
+        history.replaceState(history.state, "", direccion.href);
+    }
+
+    const serviceWorker = navigator.serviceWorker;
+    const registro = serviceWorker?.register("sw.js", {updateViaCache: "none"}).catch(error => {
+        console.warn("No se pudo registrar el servicio de actualización:", error);
+    });
+
+    function actualizarWorker(){
+        if(!registro || actualizacionWorker) return;
+        actualizacionWorker = registro
+            .then(worker => worker?.update())
+            .catch(error => console.debug("Comprobación del service worker aplazada:", error))
+            .finally(() => { actualizacionWorker = null; });
+    }
+
+    async function consultarVersionPublicada(){
+        const url = new URL(rutaApp);
+        url.searchParams.set("_decom_red", Date.now().toString());
+        const abortar = new AbortController();
+        const tiempo = setTimeout(() => abortar.abort(), 5000);
+        try{
+            const respuesta = await fetch(url, {method: "HEAD", cache: "no-store", signal: abortar.signal});
+            if(!respuesta.ok) return "";
+            return encodeURIComponent(respuesta.headers.get("ETag") || respuesta.headers.get("Last-Modified") || "");
+        }catch(error){
+            return "";
+        }finally{
+            clearTimeout(tiempo);
+        }
+    }
+
+    async function comprobarVersion(manual = false){
+        if(recargando) return true;
+        if(!navigator.onLine) return false;
+        actualizarWorker();
+
+        consulta ??= consultarVersionPublicada().finally(() => { consulta = null; });
+        const versionPublicada = await consulta;
+        if(!versionPublicada || versionPublicada === versionActual) return false;
+        if(recargando) return true;
+
+        const url = new URL(location.href);
+        // Evita repetir automáticamente la misma navegación si la versión
+        // publicada todavía no se obtuvo. El botón permite intentarlo otra vez.
+        if(!manual && url.searchParams.get(parametroVersion) === versionPublicada) return false;
+
+        url.searchParams.set(parametroVersion, versionPublicada);
+        url.searchParams.set(parametroRecarga, Date.now().toString());
+        recargando = true;
+        location.replace(url.href);
+        return true;
+    }
+
+    window.decomComprobarVersion = comprobarVersion;
+    actualizarWorker();
+
+    // Primera instalación o transición desde el service worker anterior.
+    serviceWorker?.addEventListener("controllerchange", () => {
+        if(!versionActual && !document.hidden) comprobarVersion();
+    });
+    document.addEventListener("visibilitychange", () => {
+        if(!document.hidden) comprobarVersion();
+    });
+    window.addEventListener("pageshow", event => {
+        if(event.persisted && !document.hidden) comprobarVersion();
+    });
+})();
+</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-<script src="supabase.js"></script>
+<script src="supabase.js?_decom_recurso=publicado"></script>
 
 <script src="https://accounts.google.com/gsi/client"></script>
 
@@ -16426,6 +16509,8 @@ if (refreshBtn) {
     if(icono) icono.classList.add("fa-spin");
 
     try {
+      if(await window.decomComprobarVersion?.(true)) return;
+
       // Reconciliación manual: revisa metadatos en Supabase, pero no
       // vuelve a descargar las imágenes que ya existen en Cache Storage.
       await Promise.all([
@@ -20932,7 +21017,7 @@ function abrirMenuAccionesPublicacion() {
     { id: 'saveBtn', title: 'Guardar publicación', subtitle: 'Guardar o quitar de tus guardados', icon: 'far fa-bookmark' },
     { id: 'openSavedMenu', title: 'Mis guardados', subtitle: 'Ver publicaciones guardadas', icon: 'fas fa-bookmark' },
     { id: 'lblContador', title: 'Notificaciones', subtitle: 'Ver tus avisos', icon: 'far fa-bell' },
-    { id: 'refreshBtn', title: 'Actualizar feed', subtitle: 'Cargar las publicaciones de nuevo', icon: 'fas fa-sync-alt' },
+    { id: 'refreshBtn', title: 'Actualizar feed', subtitle: 'Buscar una nueva versión y actualizar las publicaciones', icon: 'fas fa-sync-alt' },
     { id: 'editAnnouncementBtn', title: 'Editar publicación', subtitle: 'Modificar esta publicación', icon: 'fas fa-pen', onlyWhen: () => !!document.getElementById('editAnnouncementBtn')?.onclick },
     { id: 'deleteAnnouncementBtn', title: 'Eliminar publicación', subtitle: 'Eliminar esta publicación', icon: 'fas fa-trash', onlyWhen: () => !!document.getElementById('deleteAnnouncementBtn')?.onclick }
   ];
@@ -25539,39 +25624,7 @@ function obtenerFotoUsuario(){
 
   </script>
 
-<script>
 
-if ("serviceWorker" in navigator) {
-
-    window.addEventListener("load", () => {
-
-
-
-        navigator.serviceWorker.register("sw.js")
-        .then(registration => {
-
-            console.log(
-                "✅ Service Worker registrado:",
-                registration.scope
-            );
-
-            registration.update();
-
-        })
-        .catch(error => {
-
-            console.error(
-                "❌ Error registrando SW:",
-                error
-            );
-
-        });
-
-    });
-
-}
-
-</script>
 <!-- =====================================================================
      🖼️ VISOR DE IMAGEN A PANTALLA COMPLETA (tipo Instagram / Facebook)
      - Se abre al tocar una imagen del feed.
@@ -27806,7 +27859,7 @@ function iniciar(){
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',iniciar);else iniciar();
 })();
 </script>
-<script src="decom-extras.js"></script>
+<script src="decom-extras.js?_decom_recurso=publicado"></script>
 <script id="fp-pro4-js">
 /* ===== DECOM Pro 4: chat (buscador de chats, buscar en la conversación, fotos y notas de voz) ===== */
 (function(){
