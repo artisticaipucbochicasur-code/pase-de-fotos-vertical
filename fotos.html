@@ -29071,15 +29071,17 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
 </script>
 <style id="fp-paneles-feed-css">
 .fp-feed-panel{
-    position:fixed;z-index:1400;left:50%;width:min(calc(100% - 20px),620px);
-    transform:translateX(-50%);box-sizing:border-box;contain:layout paint;
+    box-sizing:border-box;contain:layout paint;
     border:1px solid var(--dc-line,#d6d9de);border-radius:16px;
     background:var(--dc-bg,#fff);color:var(--dc-tx,#18212e);
-    box-shadow:0 8px 30px rgba(0,0,0,.24);
-    font:14px/1.25 system-ui,sans-serif;animation:fpFeedPanelIn .16s ease-out;
+    font:14px/1.25 system-ui,sans-serif;
 }
-.fp-feed-panel-historias{top:var(--fp-feed-inset,60px)}
-.fp-feed-panel-amistad{bottom:var(--fp-feed-inset,64px)}
+.fp-feed-panel-historias{
+    position:fixed;z-index:1400;left:50%;top:var(--fp-feed-inset,60px);
+    width:min(calc(100% - 20px),620px);transform:translateX(-50%);
+    box-shadow:0 8px 30px rgba(0,0,0,.24);animation:fpFeedPanelIn .16s ease-out;
+}
+.fp-feed-panel-amistad{width:100%;max-width:620px;margin:8px auto 0}
 .fp-feed-panel-head{display:flex;align-items:center;gap:8px;padding:7px 10px 3px 13px}
 .fp-feed-panel-head h2{flex:1;margin:0;font-size:14px;font-weight:800}
 .fp-feed-panel button{font:inherit;color:inherit}
@@ -29134,53 +29136,84 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
         '#commentsModal.open, #fotoViewer.show, #fvA.show, .fp-confirm-overlay, #custommostrarAvisoOverlay';
     const pausa = 650;
     let conectado = null;
-    let panel = null;
+    let panelHistorias = null;
+    let panelAmistad = null;
     let temporizador = 0;
     let movimiento = 0;
     let publicaciones = 0;
     let ultimaPublicacion = null;
+    let indiceAnterior = 0;
+    let direccion = 1;
     let ultimaAparicion = -Infinity;
     let preparando = false;
 
-    function cerrar(){
-        panel?.remove();
-        panel = null;
+    function cerrar(caja = panelHistorias){
+        if(caja === panelHistorias) panelHistorias = null;
+        if(caja === panelAmistad) panelAmistad = null;
+        caja?.remove();
     }
 
     function ubicar(){
-        if(!panel) return;
-        const historias = panel.classList.contains('fp-feed-panel-historias');
-        const barra = document.getElementById(historias ? 'socialHeader' : 'dcNav');
-        const borde = barra?.getBoundingClientRect();
-        const espacio = borde ? (historias ? borde.bottom : window.innerHeight - borde.top) : 0;
-        panel.style.setProperty('--fp-feed-inset', Math.max(8, espacio + 8) + 'px');
+        if(!panelHistorias) return;
+        const cabecera = document.getElementById('socialHeader')?.getBoundingClientRect();
+        panelHistorias.style.setProperty('--fp-feed-inset', Math.max(8, (cabecera?.bottom ?? 0) + 8) + 'px');
     }
 
-    function habilitarArrastreHorizontal(fila){
+    function tarjetaVisible(tarjeta, vista){
+        if(!tarjeta?.isConnected) return false;
+        const caja = tarjeta.getBoundingClientRect();
+        return caja.top < vista.bottom && caja.bottom > vista.top;
+    }
+
+    function pieParaSugerencias(){
+        const {slides, activeIndex, el} = conectado;
+        const vista = el.getBoundingClientRect();
+        if(tarjetaVisible(panelAmistad?.closest('.swiper-slide'), vista)) return null;
+
+        // Prepara el pie antes de que esa publicación entre en pantalla.
+        // Una tarjeta parcial también cuenta como visible.
+        for(let paso = 1; paso < slides.length; paso++){
+            const indice = (activeIndex + paso * direccion + slides.length) % slides.length;
+            const tarjeta = slides[indice];
+            const pie = tarjeta.querySelector('.feed-post-footer:not(.fp-exp)');
+            if(pie && !tarjetaVisible(tarjeta, vista)) return pie;
+        }
+        return null;
+    }
+
+    function habilitarArrastreHorizontal(fila, integrado){
         let puntero = null;
-        let inicio = 0;
+        let inicioX = 0;
+        let inicioY = 0;
         let posicion = 0;
         let arrastrado = false;
 
         fila.addEventListener('pointerdown', evento => {
             if(evento.pointerType !== 'mouse' || evento.button !== 0) return;
             puntero = evento.pointerId;
-            inicio = evento.clientX;
+            inicioX = evento.clientX;
+            inicioY = evento.clientY;
             posicion = fila.scrollLeft;
             arrastrado = false;
         });
         fila.addEventListener('pointermove', evento => {
             if(evento.pointerId !== puntero) return;
             if(!evento.buttons){ puntero = null; return; }
-            const delta = evento.clientX - inicio;
-            if(!arrastrado && Math.abs(delta) < 6) return;
+            const delta = evento.clientX - inicioX;
             if(!arrastrado){
+                const avanceY = Math.abs(evento.clientY - inicioY);
+                if(integrado && avanceY >= 6 && avanceY >= Math.abs(delta)){
+                    puntero = null;
+                    return;
+                }
+                if(Math.abs(delta) < 6) return;
                 fila.setPointerCapture(puntero);
                 fila.classList.add('fp-feed-arrastrando');
                 arrastrado = true;
             }
             fila.scrollLeft = posicion - delta;
             evento.preventDefault();
+            if(integrado) evento.stopPropagation();
         });
         function terminar(evento){
             if(evento.pointerId !== puntero) return;
@@ -29200,8 +29233,19 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
 
     function crear(tipo, titulo, abrirLista){
         const caja = document.createElement('section');
+        const integrado = tipo === 'amistad';
+        const cerrarCaja = () => cerrar(caja);
         caja.className = 'fp-feed-panel fp-feed-panel-' + tipo;
         caja.setAttribute('aria-label', titulo);
+        if(integrado){
+            caja.addEventListener('click', evento => {
+                if(evento.detail && conectado && !conectado.allowClick){
+                    evento.preventDefault();
+                    evento.stopImmediatePropagation();
+                }
+            }, true);
+            caja.addEventListener('click', evento => evento.stopPropagation());
+        }
 
         const cabecera = document.createElement('div');
         cabecera.className = 'fp-feed-panel-head';
@@ -29211,25 +29255,28 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
         verTodas.type = 'button';
         verTodas.className = 'fp-feed-panel-link';
         verTodas.textContent = 'Ver todas';
-        verTodas.addEventListener('click', () => { cerrar(); abrirLista(); });
+        verTodas.addEventListener('click', () => {
+            if(!integrado) cerrarCaja();
+            abrirLista();
+        });
 
         const botonCerrar = document.createElement('button');
         botonCerrar.type = 'button';
         botonCerrar.className = 'fp-feed-panel-close';
         botonCerrar.setAttribute('aria-label', 'Cerrar ' + titulo.toLowerCase());
         botonCerrar.textContent = '×';
-        botonCerrar.addEventListener('click', cerrar);
+        botonCerrar.addEventListener('click', cerrarCaja);
         cabecera.append(nombre, verTodas, botonCerrar);
 
         const fila = document.createElement('div');
         fila.className = 'fp-feed-panel-row';
-        habilitarArrastreHorizontal(fila);
+        habilitarArrastreHorizontal(fila, integrado);
         caja.append(cabecera, fila);
-        return {caja, fila, cerrar};
+        return {caja, fila, cerrar: cerrarCaja};
     }
 
     function puedeMostrar(){
-        if(!conectado || !obtenerIdAnuncioActivo() || document.hidden || panel ||
+        if(!conectado || !obtenerIdAnuncioActivo() || document.hidden || panelHistorias ||
             feedEnMovimiento() || !conectado.allowTouchMove) return false;
         if(document.activeElement?.matches('input, textarea, [contenteditable="true"]')) return false;
         return !Array.from(document.querySelectorAll(modales)).some(el =>
@@ -29252,6 +29299,10 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
                 if(!fuente.preparar || publicaciones < fuente.siguiente ||
                     Date.now() - fuente.ultima < 120000) continue;
 
+                const amistad = fuente === fuentes.amistad;
+                if(amistad && !pieParaSugerencias()) continue;
+                if(!amistad && tarjetaVisible(panelAmistad?.closest('.swiper-slide'), conectado.el.getBoundingClientRect())) continue;
+
                 const version = movimiento;
                 const construir = await fuente.preparar();
                 if(version !== movimiento || !puedeMostrar()){
@@ -29259,12 +29310,24 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
                     return;
                 }
 
-                fuente.siguiente = publicaciones + (construir ? fuente.intervalo : 4);
-                if(!construir) continue;
-                panel = construir();
-                if(!panel) continue;
-                document.body.appendChild(panel);
-                ubicar();
+                if(!construir){
+                    fuente.siguiente = publicaciones + 4;
+                    continue;
+                }
+                const destino = amistad ? pieParaSugerencias() : document.body;
+                if(!destino) continue;
+                const caja = construir();
+                if(!caja) continue;
+
+                if(amistad){
+                    cerrar(panelAmistad);
+                    panelAmistad = caja;
+                }else{
+                    panelHistorias = caja;
+                }
+                destino.appendChild(caja);
+                if(!amistad) ubicar();
+                fuente.siguiente = publicaciones + fuente.intervalo;
                 fuente.ultima = Date.now();
                 ultimaAparicion = publicaciones;
                 break;
@@ -29279,12 +29342,19 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
     function conectar(){
         if(!swiperInstance || conectado === swiperInstance) return;
         conectado = swiperInstance;
+        const anguloFeed = conectado.params.touchAngle;
+        indiceAnterior = conectado.realIndex;
         ultimaPublicacion = obtenerIdAnuncioActivo();
         conectado.on('realIndexChange', () => {
+            const indice = conectado.realIndex;
+            const cantidad = conectado.slides.length;
+            const avance = (indice - indiceAnterior + cantidad) % cantidad;
+            indiceAnterior = indice;
             const id = obtenerIdAnuncioActivo();
             if(!id || id === ultimaPublicacion) return;
             ultimaPublicacion = id;
             if(!sincronizandoSlidesFeed){
+                if(avance) direccion = avance <= cantidad / 2 ? 1 : -1;
                 publicaciones++;
                 programar();
             }
@@ -29295,7 +29365,11 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
             cerrar();
             programar();
         });
-        conectado.on('touchStart', () => {
+        conectado.on('touchStart', (_, evento) => {
+            // El carrusel nativo toma el eje horizontal; el dedo también
+            // puede iniciar un deslizamiento vertical sobre sus tarjetas.
+            const enCarrusel = evento?.target?.closest('.fp-feed-panel-amistad .fp-feed-panel-row');
+            conectado.params.touchAngle = enCarrusel ? 45 : anguloFeed;
             movimiento++;
             clearTimeout(temporizador);
         });
@@ -30014,7 +30088,7 @@ window.fpPanelesFeed.registrar('amistad',async function(){
         foto.appendChild(imagen);
       }else foto.textContent=u.nombre.trim().charAt(0).toUpperCase();
       perfil.append(foto,el('span',null,u.nombre));
-      perfil.onclick=function(){panel.cerrar();abrirPerfilPorCorreo(u.correo)};
+      perfil.onclick=function(){abrirPerfilPorCorreo(u.correo)};
 
       var motivo=el('p',null,it.why[0]||u.cargo||u.congregacion||u.ciudad||'','fp-feed-motivo');
       var agregar=crearBoton(u,it.estado,'',function(estado){it.estado=estado});
