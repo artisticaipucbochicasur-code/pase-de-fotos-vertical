@@ -19314,6 +19314,18 @@ if(!window.__decomTimerFechasPublicacion){
     window.__decomTimerFechasPublicacion = setInterval(refrescarFechasPublicaciones, 60000);
 }
 
+function seleccionarPublicacionDelControl(slide){
+    const swiper = swiperInstance;
+    if(!swiper || !swiper.allowClick || swiper.animating) return false;
+    const indice = swiper.slides.indexOf(slide);
+    if(indice < 0) return false;
+    if(indice !== swiper.activeIndex){
+        swiper.updateActiveIndex(indice);
+        swiper.updateSlidesClasses();
+    }
+    return true;
+}
+
 function crearSlideAnuncio(anuncio){
 
    const slide = document.createElement("div");
@@ -19480,6 +19492,7 @@ if(anuncio.tipo_media === "video"){
             event.stopPropagation();
             // Si acaba de abrirse la lista con pulsación larga, no dar/quitar Me gusta.
             if (kind === "like" && Date.now() < (button._suprimirClickHasta || 0)) return;
+            if (!seleccionarPublicacionDelControl(slide)) return;
             if (kind === "more") {
                 abrirMenuAccionesPublicacion();
                 return;
@@ -19501,7 +19514,8 @@ if(anuncio.tipo_media === "video"){
                 countEl.addEventListener("click", (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    if (typeof window.abrirPersonasQueDieronLike === "function") {
+                    if (seleccionarPublicacionDelControl(slide) &&
+                        typeof window.abrirPersonasQueDieronLike === "function") {
                         window.abrirPersonasQueDieronLike();
                     }
                 });
@@ -19515,6 +19529,7 @@ if(anuncio.tipo_media === "video"){
                 sx = e.clientX; sy = e.clientY;
                 timerLike = setTimeout(() => {
                     timerLike = null;
+                    if (!seleccionarPublicacionDelControl(slide)) return;
                     button._suprimirClickHasta = Date.now() + 850;
                     if (navigator.vibrate) navigator.vibrate(25);
                     if (typeof window.abrirPersonasQueDieronLike === "function") {
@@ -19797,6 +19812,12 @@ function actualizarVistaFeed(indicePreferido = 0){
 let sincronizandoSlidesFeed = false;
 const actualizacionesFeedPendientes = [];
 let temporizadorActualizacionesFeed = null;
+let ultimoScrollRuedaFeed = -Infinity;
+
+function feedEnMovimiento(swiper = swiperInstance){
+    return Boolean(swiper?.animating || swiper?.touchEventsData?.isTouched ||
+        performance.now() - ultimoScrollRuedaFeed < 140);
+}
 
 function aplicarActualizacionFeed(cambio){
     return new Promise((resolve, reject) => {
@@ -19814,7 +19835,7 @@ function aplicarActualizacionFeed(cambio){
 }
 
 function aplicarActualizacionesPendientesFeed(){
-    if(swiperInstance?.animating || swiperInstance?.touchEventsData?.isTouched){
+    if(feedEnMovimiento()){
         temporizadorActualizacionesFeed = setTimeout(aplicarActualizacionesPendientesFeed, 60);
         return;
     }
@@ -19823,9 +19844,23 @@ function aplicarActualizacionesPendientesFeed(){
     actualizacionesFeedPendientes.splice(0).forEach(aplicar => aplicar());
 }
 
+function desplazamientoEnPublicacion(swiper){
+    return swiper.getTranslate() + (swiper.slidesGrid[swiper.activeIndex] ?? 0);
+}
+
+function posicionarFeed(swiper, indice, desplazamiento = 0){
+    const origen = -(swiper.slidesGrid[indice] ?? 0);
+    const destino = Math.max(swiper.maxTranslate(), Math.min(swiper.minTranslate(), origen + desplazamiento));
+    swiper.setTransition(0);
+    swiper.setTranslate(destino || 0);
+    swiper.updateActiveIndex(indice);
+    swiper.updateSlidesClasses();
+}
+
 function sincronizarSlidesFeed(idPreferido = null, reemplazos = new Set()){
     const swiper = swiperInstance;
-    const idObjetivo = idPreferido ?? obtenerIdAnuncioActivo() ??
+    const idActivo = obtenerIdAnuncioActivo();
+    const idObjetivo = idPreferido ?? idActivo ??
         localStorage.getItem(ANUNCIOS_LAST_VIEWED_KEY);
     const indiceEncontrado = anunciosData.findIndex(a => String(a.id) === String(idObjetivo));
     const indice = indiceEncontrado >= 0 ? indiceEncontrado :
@@ -19838,6 +19873,12 @@ function sincronizarSlidesFeed(idPreferido = null, reemplazos = new Set()){
         actualizarVistaFeed(indice);
         return;
     }
+
+    // Conserva tanto el ID como los píxeles desplazados en esa publicación.
+    // Las navegaciones explícitas a otro ID siguen abriendo el destino completo.
+    const conservarPosicion = indiceEncontrado >= 0 && String(idObjetivo) === idActivo;
+    const desplazamiento = conservarPosicion ? desplazamientoEnPublicacion(swiper) : 0;
+    const alturaAnterior = swiper.size;
 
     const existentes = new Map(Array.from(wrapper.children, slide => [slide.dataset.id, slide]));
     const slides = anunciosData.map((anuncio, indiceReal) => {
@@ -19855,6 +19896,13 @@ function sincronizarSlidesFeed(idPreferido = null, reemplazos = new Set()){
     }
     const inicio = Number(wrapper.firstElementChild?.dataset.swiperSlideIndex ?? 0);
     const orden = slides.slice(inicio).concat(slides.slice(0, inicio));
+    const ancla = slides[indice];
+    if(orden.length > 1){
+        // En el bucle hace falta mantener el vecino que ya asoma en pantalla.
+        if(desplazamiento > 0 && orden[0] === ancla) orden.unshift(orden.pop());
+        else if(desplazamiento < 0 && orden[orden.length - 1] === ancla) orden.push(orden.shift());
+    }
+
     let siguiente = wrapper.firstElementChild;
     for(const slide of orden){
         if(slide === siguiente){
@@ -19871,14 +19919,11 @@ function sincronizarSlidesFeed(idPreferido = null, reemplazos = new Set()){
         swiper.updateSize();
         swiper.updateSlides();
         if(slides.length){
-            // slideToLoop aplaza el movimiento a otro frame. Aquí se ajusta
-            // la posición en la misma operación que actualiza los nodos.
-            swiper.slideTo(orden.indexOf(slides[indice]), 0, false, true);
+            const escala = alturaAnterior ? swiper.size / alturaAnterior : 1;
+            posicionarFeed(swiper, orden.indexOf(ancla), desplazamiento * escala);
             localStorage.setItem(ANUNCIOS_LAST_VIEWED_KEY, String(anunciosData[indice].id));
         }else{
-            swiper.setTranslate(0);
-            swiper.updateActiveIndex(0);
-            swiper.updateSlidesClasses();
+            posicionarFeed(swiper, 0);
         }
     }finally{
         sincronizandoSlidesFeed = false;
@@ -21087,30 +21132,26 @@ function initSwiper(initialIndex = 0) {
 
     spaceBetween: 0,
 
-    // La tarjeta sigue el dedo y se ajusta al soltarlo, sin inercia residual.
-    freeMode: false,
+    // Desplazamiento continuo. Puede quedar entre dos publicaciones.
+    freeMode: {
+        enabled: true,
+        sticky: false,
+        momentum: true,
+        momentumRatio: 0.5,
+        momentumVelocityRatio: 0.7,
+        minimumVelocity: 0.035,
+        momentumBounce: false
+    },
+    // El reajuste predeterminado vuelve a alinear una tarjeta al redimensionar.
+    updateOnWindowResize: false,
     speed: 380,
     threshold: 6,
     touchAngle: 60,
     touchRatio: 1,
     followFinger: true,
-    shortSwipes: true,
-    longSwipes: true,
-    longSwipesRatio: 0.18,
-    longSwipesMs: 260,
     resistance: true,
     resistanceRatio: 0.7,
     grabCursor: true,
-
-    // Rueda del mouse solo en equipos con puntero preciso (PC/portátil).
-    // En móviles queda desactivada para conservar el gesto táctil como prioridad.
-    mousewheel: {
-        enabled: !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches),
-        forceToAxis: true,
-        sensitivity: 0.75,
-        thresholdDelta: 2,
-        thresholdTime: 20
-    },
 
     touchStartPreventDefault: false,
 
@@ -21126,8 +21167,91 @@ function initSwiper(initialIndex = 0) {
 
 
 
-        swiperInstance.on('slideChange', () => {
-            if(sincronizandoSlidesFeed) return;
+        const swiper = swiperInstance;
+        let reajustePendiente = false;
+        let finDeTransicion = 0;
+        swiper.on('setTransition', (_, duracion) => {
+            clearTimeout(finDeTransicion);
+            if(duracion > 0){
+                // En un extremo la inercia puede acabar sin cambiar el transform.
+                // En ese caso no se emite el transitionend nativo de Swiper.
+                finDeTransicion = setTimeout(() => {
+                    if(swiper.animating){
+                        swiper.wrapperEl.dispatchEvent(new Event('transitionend', {bubbles: true}));
+                    }
+                }, duracion + 100);
+            }
+        });
+        if(window.matchMedia('(hover: hover) and (pointer: fine)').matches){
+            swiper.el.addEventListener('wheel', evento => {
+                if(!swiper.enabled || !swiper.allowTouchMove || evento.ctrlKey || evento.shiftKey ||
+                    Math.abs(evento.deltaY) <= Math.abs(evento.deltaX) ||
+                    evento.target.closest('.swiper-no-swiping, .swiper-no-mousewheel')) return;
+                if(swiper.slides.length < 2 || swiper.animating || swiper.touchEventsData.isTouched) return;
+                evento.preventDefault();
+                ultimoScrollRuedaFeed = performance.now();
+
+                const unidad = evento.deltaMode === 1 ? 16 : evento.deltaMode === 2 ? swiper.size : 1;
+                const delta = Math.max(-swiper.size, Math.min(swiper.size, evento.deltaY * unidad * 0.75));
+                let destino = swiper.translate - delta;
+
+                // Rota antes de aplicar el desplazamiento, para que una rueda
+                // que cruza el límite conserve toda su distancia.
+                if(swiper.params.loop && destino < swiper.maxTranslate()){
+                    swiper.wrapperEl.append(swiper.slides[0]);
+                    swiper.recalcSlides();
+                    destino += swiper.size;
+                }else if(swiper.params.loop && destino > swiper.minTranslate()){
+                    swiper.wrapperEl.prepend(swiper.slides[swiper.slides.length - 1]);
+                    swiper.recalcSlides();
+                    destino -= swiper.size;
+                }
+
+                swiper.setTransition(0);
+                swiper.setTranslate(Math.max(swiper.maxTranslate(), Math.min(swiper.minTranslate(), destino)));
+                swiper.updateActiveIndex();
+                swiper.updateSlidesClasses();
+            }, {passive: false});
+        }
+        const corregirBucle = swiper.loopFix.bind(swiper);
+        swiper.loopFix = (opciones = {}) => {
+            const gesto = swiper.touchEventsData;
+            // El primer movimiento en Swiper 11 puede alinear la tarjeta al
+            // rotar el bucle. En una posición intermedia se espera al borde
+            // real del gesto, donde Swiper compensa el desplazamiento.
+            if(gesto.isTouched && !gesto.isMoved && opciones.direction &&
+                !opciones.setTranslate && opciones.activeSlideIndex === undefined &&
+                Math.abs(desplazamientoEnPublicacion(swiper)) > 1) return;
+            return corregirBucle(opciones);
+        };
+        swiper.on('resize', () => {
+            if(reajustePendiente) return;
+            reajustePendiente = true;
+            aplicarActualizacionFeed(() => {
+                reajustePendiente = false;
+                if(!swiper.el.clientHeight || !swiper.slides.length) return;
+                const indice = swiper.activeIndex;
+                const proporcion = desplazamientoEnPublicacion(swiper) / (swiper.size || 1);
+                sincronizandoSlidesFeed = true;
+                try{
+                    swiper.updateSize();
+                    swiper.updateSlides();
+                    posicionarFeed(swiper, indice, proporcion * swiper.size);
+                }finally{
+                    sincronizandoSlidesFeed = false;
+                }
+            }).catch(error => console.warn("No se pudo reajustar el feed:", error));
+        });
+
+        let ultimoIdMostrado = obtenerIdAnuncioActivo();
+        swiper.on('slideChange', () => {
+            const idVisible = obtenerIdAnuncioActivo();
+            if(sincronizandoSlidesFeed){
+                ultimoIdMostrado = idVisible;
+                return;
+            }
+            if(idVisible === ultimoIdMostrado) return;
+            ultimoIdMostrado = idVisible;
 
             const activeIndex = swiperInstance.realIndex;
 
@@ -21229,6 +21353,7 @@ function initSwiper(initialIndex = 0) {
 
 
         });
+        document.dispatchEvent(new Event('decom:feed-listo'));
 
 
     }
@@ -28944,6 +29069,255 @@ var n=0,t=setInterval(function(){if(aplicar()){hecho=true;clearInterval(t)}else 
 (mq.addEventListener?mq.addEventListener('change',function(){if(hecho)aplicar()}):mq.addListener(function(){if(hecho)aplicar()}));
 })();
 </script>
+<style id="fp-paneles-feed-css">
+.fp-feed-panel{
+    position:fixed;z-index:1400;left:50%;width:min(calc(100% - 20px),620px);
+    transform:translateX(-50%);box-sizing:border-box;contain:layout paint;
+    border:1px solid var(--dc-line,#d6d9de);border-radius:16px;
+    background:var(--dc-bg,#fff);color:var(--dc-tx,#18212e);
+    box-shadow:0 8px 30px rgba(0,0,0,.24);
+    font:14px/1.25 system-ui,sans-serif;animation:fpFeedPanelIn .16s ease-out;
+}
+.fp-feed-panel-historias{top:var(--fp-feed-inset,60px)}
+.fp-feed-panel-amistad{bottom:var(--fp-feed-inset,64px)}
+.fp-feed-panel-head{display:flex;align-items:center;gap:8px;padding:7px 10px 3px 13px}
+.fp-feed-panel-head h2{flex:1;margin:0;font-size:14px;font-weight:800}
+.fp-feed-panel button{font:inherit;color:inherit}
+.fp-feed-panel-link,.fp-feed-panel-close{padding:0 6px;min-height:34px;border:0;background:none;cursor:pointer}
+.fp-feed-panel .fp-feed-panel-link{color:var(--dc-blue,#1769d2);font-weight:700;white-space:nowrap}
+.fp-feed-panel .fp-feed-panel-close{width:34px;flex:0 0 34px;border-radius:50%;background:var(--dc-card,#edf0f4);font-size:18px}
+.fp-feed-panel-row{
+    display:flex;align-items:stretch;gap:9px;overflow:auto hidden;
+    padding:4px 12px 11px;touch-action:pan-x;overscroll-behavior-x:contain;
+    scroll-snap-type:x proximity;scroll-padding-inline:12px;scrollbar-width:thin;
+}
+.fp-feed-panel-row > *{scroll-snap-align:start}
+.fp-feed-panel-row.fp-feed-arrastrando{scroll-snap-type:none;cursor:grabbing;user-select:none}
+.fp-feed-panel-row .fp-feed-historia{
+    flex:0 0 63px;display:flex;flex-direction:column;align-items:center;gap:4px;
+    min-width:0;padding:4px 0;border:0;background:none;cursor:pointer;font-size:12px;
+}
+.fp-feed-historia span{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp-feed-persona{
+    position:relative;box-sizing:border-box;flex:0 0 141px;min-width:0;
+    display:flex;flex-direction:column;align-items:center;gap:5px;
+    padding:8px 7px;border:1px solid var(--dc-line,#d6d9de);border-radius:12px;background:var(--dc-card,#f3f5f7);
+}
+.fp-feed-panel .fp-feed-perfil{
+    display:flex;flex-direction:column;align-items:center;gap:5px;width:100%;min-width:0;
+    border:0;padding:0;background:none;cursor:pointer;font-size:13px;font-weight:750;
+}
+.fp-feed-perfil span:last-child,.fp-feed-motivo{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp-feed-avatar{
+    display:grid;place-items:center;overflow:hidden;width:50px;height:50px;border-radius:50%;
+    background:var(--dc-blue,#1877f2);color:#fff;font-size:19px;font-weight:800;
+}
+.fp-feed-avatar img{width:100%;height:100%;object-fit:cover}
+.fp-feed-motivo{margin:0;min-height:1.25em;color:var(--dc-sub,#546171);font-size:11px}
+.fp-feed-persona .fp-amistad-btn{width:100%;min-height:34px;padding:5px 3px;font-size:11px}
+.fp-feed-persona .fp-feed-quitar{
+    position:absolute;top:4px;right:4px;width:25px;height:25px;padding:0;
+    border:1px solid var(--dc-line,#d6d9de);border-radius:50%;background:var(--dc-bg,#fff);
+    cursor:pointer;font-size:14px;
+}
+@keyframes fpFeedPanelIn{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.fp-feed-panel{animation:none}}
+</style>
+<script id="fp-paneles-feed-js">
+(() => {
+    const fuentes = {
+        historias: {siguiente: 3, intervalo: 10, ultima: -Infinity},
+        amistad: {siguiente: 7, intervalo: 13, ultima: -Infinity}
+    };
+    const modales = '#loginModal, #decomAuthOverlay, #publishModal, #savedModal, #fpHC, #fpHV, #fpHis, ' +
+        '#fpPerfilPro, #fpBuscaPro, #fpAmigos, #fpNot.open, #fpRed.open, #feedActionsModal.open, ' +
+        '#commentsModal.open, #fotoViewer.show, #fvA.show, .fp-confirm-overlay, #custommostrarAvisoOverlay';
+    const pausa = 650;
+    let conectado = null;
+    let panel = null;
+    let temporizador = 0;
+    let movimiento = 0;
+    let publicaciones = 0;
+    let ultimaPublicacion = null;
+    let ultimaAparicion = -Infinity;
+    let preparando = false;
+
+    function cerrar(){
+        panel?.remove();
+        panel = null;
+    }
+
+    function ubicar(){
+        if(!panel) return;
+        const historias = panel.classList.contains('fp-feed-panel-historias');
+        const barra = document.getElementById(historias ? 'socialHeader' : 'dcNav');
+        const borde = barra?.getBoundingClientRect();
+        const espacio = borde ? (historias ? borde.bottom : window.innerHeight - borde.top) : 0;
+        panel.style.setProperty('--fp-feed-inset', Math.max(8, espacio + 8) + 'px');
+    }
+
+    function habilitarArrastreHorizontal(fila){
+        let puntero = null;
+        let inicio = 0;
+        let posicion = 0;
+        let arrastrado = false;
+
+        fila.addEventListener('pointerdown', evento => {
+            if(evento.pointerType !== 'mouse' || evento.button !== 0) return;
+            puntero = evento.pointerId;
+            inicio = evento.clientX;
+            posicion = fila.scrollLeft;
+            arrastrado = false;
+        });
+        fila.addEventListener('pointermove', evento => {
+            if(evento.pointerId !== puntero) return;
+            if(!evento.buttons){ puntero = null; return; }
+            const delta = evento.clientX - inicio;
+            if(!arrastrado && Math.abs(delta) < 6) return;
+            if(!arrastrado){
+                fila.setPointerCapture(puntero);
+                fila.classList.add('fp-feed-arrastrando');
+                arrastrado = true;
+            }
+            fila.scrollLeft = posicion - delta;
+            evento.preventDefault();
+        });
+        function terminar(evento){
+            if(evento.pointerId !== puntero) return;
+            puntero = null;
+            fila.classList.remove('fp-feed-arrastrando');
+        }
+        fila.addEventListener('pointerup', terminar);
+        fila.addEventListener('pointercancel', terminar);
+        fila.addEventListener('lostpointercapture', terminar);
+        fila.addEventListener('click', evento => {
+            if(!arrastrado || evento.detail === 0) return;
+            evento.preventDefault();
+            evento.stopPropagation();
+            arrastrado = false;
+        }, true);
+    }
+
+    function crear(tipo, titulo, abrirLista){
+        const caja = document.createElement('section');
+        caja.className = 'fp-feed-panel fp-feed-panel-' + tipo;
+        caja.setAttribute('aria-label', titulo);
+
+        const cabecera = document.createElement('div');
+        cabecera.className = 'fp-feed-panel-head';
+        const nombre = document.createElement('h2');
+        nombre.textContent = titulo;
+        const verTodas = document.createElement('button');
+        verTodas.type = 'button';
+        verTodas.className = 'fp-feed-panel-link';
+        verTodas.textContent = 'Ver todas';
+        verTodas.addEventListener('click', () => { cerrar(); abrirLista(); });
+
+        const botonCerrar = document.createElement('button');
+        botonCerrar.type = 'button';
+        botonCerrar.className = 'fp-feed-panel-close';
+        botonCerrar.setAttribute('aria-label', 'Cerrar ' + titulo.toLowerCase());
+        botonCerrar.textContent = '×';
+        botonCerrar.addEventListener('click', cerrar);
+        cabecera.append(nombre, verTodas, botonCerrar);
+
+        const fila = document.createElement('div');
+        fila.className = 'fp-feed-panel-row';
+        habilitarArrastreHorizontal(fila);
+        caja.append(cabecera, fila);
+        return {caja, fila, cerrar};
+    }
+
+    function puedeMostrar(){
+        if(!conectado || !obtenerIdAnuncioActivo() || document.hidden || panel ||
+            feedEnMovimiento() || !conectado.allowTouchMove) return false;
+        if(document.activeElement?.matches('input, textarea, [contenteditable="true"]')) return false;
+        return !Array.from(document.querySelectorAll(modales)).some(el =>
+            el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
+        );
+    }
+
+    function programar(){
+        clearTimeout(temporizador);
+        if(Object.values(fuentes).some(fuente => publicaciones >= fuente.siguiente)){
+            temporizador = setTimeout(revisar, pausa);
+        }
+    }
+
+    async function revisar(){
+        if(preparando || publicaciones - ultimaAparicion < 3 || !puedeMostrar()) return;
+        preparando = true;
+        try{
+            for(const fuente of [fuentes.amistad, fuentes.historias]){
+                if(!fuente.preparar || publicaciones < fuente.siguiente ||
+                    Date.now() - fuente.ultima < 120000) continue;
+
+                const version = movimiento;
+                const construir = await fuente.preparar();
+                if(version !== movimiento || !puedeMostrar()){
+                    if(version !== movimiento) programar();
+                    return;
+                }
+
+                fuente.siguiente = publicaciones + (construir ? fuente.intervalo : 4);
+                if(!construir) continue;
+                panel = construir();
+                if(!panel) continue;
+                document.body.appendChild(panel);
+                ubicar();
+                fuente.ultima = Date.now();
+                ultimaAparicion = publicaciones;
+                break;
+            }
+        }catch(error){
+            console.debug('No se pudieron cargar las recomendaciones del feed:', error);
+        }finally{
+            preparando = false;
+        }
+    }
+
+    function conectar(){
+        if(!swiperInstance || conectado === swiperInstance) return;
+        conectado = swiperInstance;
+        ultimaPublicacion = obtenerIdAnuncioActivo();
+        conectado.on('realIndexChange', () => {
+            const id = obtenerIdAnuncioActivo();
+            if(!id || id === ultimaPublicacion) return;
+            ultimaPublicacion = id;
+            if(!sincronizandoSlidesFeed){
+                publicaciones++;
+                programar();
+            }
+        });
+        conectado.on('setTranslate', () => {
+            if(sincronizandoSlidesFeed) return;
+            movimiento++;
+            cerrar();
+            programar();
+        });
+        conectado.on('touchStart', () => {
+            movimiento++;
+            clearTimeout(temporizador);
+        });
+        conectado.on('touchEnd transitionEnd', () => {
+            if(!sincronizandoSlidesFeed) programar();
+        });
+    }
+
+    window.fpPanelesFeed = {
+        registrar(tipo, preparar){ fuentes[tipo].preparar = preparar; },
+        crear
+    };
+    document.addEventListener('decom:feed-listo', conectar);
+    document.addEventListener('DOMContentLoaded', conectar, {once:true});
+    document.addEventListener('visibilitychange', () => {
+        if(document.hidden){ movimiento++; cerrar(); clearTimeout(temporizador); }
+    });
+    document.addEventListener('keydown', evento => { if(evento.key === 'Escape') cerrar(); });
+    window.addEventListener('resize', ubicar, {passive:true});
+})();
+</script>
+
 <script id="fp-pro12-js">
 /* ===== DECOM Pro 12: historias de 24 horas (historias, historias_vistas) ===== */
 (function(){
@@ -29263,6 +29637,22 @@ function compartirAHistoria(){
   var row={autor_correo:yo(),tipo:'foto',media_url:img,texto:String(a.titulo||'').slice(0,200)||null};if(X13)row.publicacion_id=String(a.id);
   sb().from('historias').insert(row).then(function(r){if(r.error)return toast('No se pudo compartir');toast('Compartida en tu historia');cargar()},function(){toast('No se pudo compartir')});
 }
+window.fpPanelesFeed.registrar('historias', function(){
+  if(!yo()||!okH||(V&&V.style.display==='block')||(L&&L.style.display==='flex'))return null;
+  var autores=ORDEN.filter(sinVer);if(!autores.length)autores=ORDEN;
+  if(!autores.length)return null;
+  return function(){
+    var panel=window.fpPanelesFeed.crear('historias','Historias',abrirLista);
+    autores.slice(0,12).forEach(function(correo){
+      var boton=el('button',null,null,'fp-feed-historia');boton.type='button';
+      boton.append(avatar(correo,48,sinVer(correo)?'nv':'sn'),el('span',null,nom(correo)));
+      boton.onclick=function(){panel.cerrar();abrirVisor(correo)};
+      panel.fila.appendChild(boton);
+    });
+    return panel.caja;
+  };
+});
+
 setInterval(ganchos,2000);
 
 /* ---------- crear historia ---------- */
@@ -29564,6 +29954,82 @@ function crearBoton(u,inicial,cls,cb){
   return b;
 }
 window.fpAmistad={yoIdPublic:yoId,crearBoton:crearBoton,estadoPar:estadoPar,enviar:enviar,cancelar:cancelar,eliminar:eliminar,aceptar:aceptar};
+
+function ocultosGet(){try{return JSON.parse(localStorage.getItem('fp_pk_ocultos')||'[]').map(String)}catch(e){return[]}}
+function ocultar(id){try{var l=ocultosGet();if(l.indexOf(String(id))<0)l.push(String(id));localStorage.setItem('fp_pk_ocultos',JSON.stringify(l.slice(-200)))}catch(e){}}
+async function candidatos(){
+  var c=sb(),me=await yoId();if(!c||!me)return[];
+  var r=await c.from('usuarios').select('id,correo,nombre,foto_perfil,cargo,congregacion,ciudad').limit(400);if(r.error)return[];
+  var datos=r.data||[],yoU=datos.find(function(u){return String(u.id)===String(me)})||{},mia=miCorreo(),est={},bloq=new Set();
+  try{var sr=await c.from('solicitudes_amigos').select('solicitante_id,solicitado_id,estado').or('solicitante_id.eq.'+me+',solicitado_id.eq.'+me).limit(1000);
+    (sr.data||[]).forEach(function(q){var o=String(q.solicitante_id)===String(me)?String(q.solicitado_id):String(q.solicitante_id);if(q.estado==='aceptada')est[o]='aceptada';else if(q.estado==='pendiente')est[o]=String(q.solicitante_id)===String(me)?'enviada':'recibida'})}catch(e){}
+  try{var a=await c.from('bloqueos').select('bloqueado_correo').eq('bloqueador_correo',mia),b=await c.from('bloqueos').select('bloqueador_correo').eq('bloqueado_correo',mia);
+    (a.data||[]).forEach(function(x){bloq.add(norm(x.bloqueado_correo))});(b.data||[]).forEach(function(x){bloq.add(norm(x.bloqueador_correo))})}catch(e){}
+  var oc=ocultosGet(),inter={},afin={},pa={},mis=new Set(),mL=new Set();
+  try{(typeof anunciosData!=='undefined'?anunciosData:[]).forEach(function(a){var ca=norm(a.correo);pa[String(a.id)]=ca;if(ca===mia)mis.add(String(a.id))})}catch(e){}
+  try{
+    var rs=await Promise.all([c.from('likes').select('publicacion_id,correo').limit(4000),c.from('comentarios').select('publicacion_id,correo').limit(4000)]);
+    var lk=rs[0].error?[]:(rs[0].data||[]),cm=rs[1].error?[]:(rs[1].data||[]);
+    lk.forEach(function(x){if(norm(x.correo)===mia)mL.add(String(x.publicacion_id))});
+    var sm=function(o,k,v){if(!k||k===mia)return;o[k]=(o[k]||0)+v};
+    lk.forEach(function(x){var p=String(x.publicacion_id),e=norm(x.correo);if(e===mia)sm(afin,pa[p],2);else{if(mis.has(p))sm(inter,e,3);if(mL.has(p))sm(afin,e,1)}});
+    cm.forEach(function(x){var p=String(x.publicacion_id),e=norm(x.correo);if(e===mia)sm(afin,pa[p],3);else if(mis.has(p))sm(inter,e,4)});
+  }catch(e){}
+  return datos.filter(function(u){return u.id!=null&&String(u.id)!==String(me)&&norm(u.correo)!==mia&&u.nombre&&est[String(u.id)]!=='aceptada'&&oc.indexOf(String(u.id))<0&&!bloq.has(norm(u.correo))})
+   .map(function(u){var s=Math.random(),why=[];
+     if(yoU.congregacion&&norm(u.congregacion)===norm(yoU.congregacion)){s+=5;why.push('Tu congregación')}
+     if(yoU.ciudad&&norm(u.ciudad)===norm(yoU.ciudad)){s+=3;why.push('Tu ciudad')}
+     var ci=inter[norm(u.correo)]||0,ca2=afin[norm(u.correo)]||0;
+     if(ci){s+=Math.min(24,ci*3);why.unshift('Reaccionó a tus publicaciones')}
+     if(ca2){s+=Math.min(14,ca2*2);if(!ci)why.push('Intereses parecidos a los tuyos')}
+     if(u.foto_perfil)s+=2;if(est[String(u.id)]==='recibida'){s+=6;why.unshift('Te envió una solicitud')}
+     return {u:u,s:s,why:why,estado:est[String(u.id)]||'ninguna'}})
+   .sort(function(a,b){return b.s-a.s}).slice(0,12);
+}
+
+var sugerenciasFeed={correo:'',lista:[],hasta:0};
+window.fpPanelesFeed.registrar('amistad',async function(){
+  var correo=miCorreo();
+  if(!correo||!sb())return null;
+  if(sugerenciasFeed.correo!==correo||Date.now()>=sugerenciasFeed.hasta){
+    var lista=await candidatos();
+    if(correo!==miCorreo())return null;
+    sugerenciasFeed={correo:correo,lista:lista,hasta:Date.now()+90000};
+  }
+  var ocultos=new Set(ocultosGet());
+  var personas=sugerenciasFeed.lista.filter(function(it){return !ocultos.has(String(it.u.id))});
+  if(!personas.length)return null;
+  return function(){
+    var panel=window.fpPanelesFeed.crear('amistad','Personas que quizás conozcas',function(){
+      window.fpMostrarSugerenciasAmigos();
+    });
+    personas.forEach(function(it){
+      var u=it.u,tarjeta=el('div',null,null,'fp-feed-persona');
+      var perfil=el('button',null,null,'fp-feed-perfil');perfil.type='button';
+      var foto=el('span',null,null,'fp-feed-avatar');
+      if(/^https?:\/\//i.test(u.foto_perfil||'')){
+        var imagen=document.createElement('img');
+        imagen.alt='';imagen.loading='lazy';imagen.decoding='async';imagen.draggable=false;imagen.src=u.foto_perfil;
+        imagen.onerror=function(){foto.textContent=u.nombre.trim().charAt(0).toUpperCase()};
+        foto.appendChild(imagen);
+      }else foto.textContent=u.nombre.trim().charAt(0).toUpperCase();
+      perfil.append(foto,el('span',null,u.nombre));
+      perfil.onclick=function(){panel.cerrar();abrirPerfilPorCorreo(u.correo)};
+
+      var motivo=el('p',null,it.why[0]||u.cargo||u.congregacion||u.ciudad||'','fp-feed-motivo');
+      var agregar=crearBoton(u,it.estado,'',function(estado){it.estado=estado});
+      var quitar=el('button',null,'×','fp-feed-quitar');quitar.type='button';
+      quitar.setAttribute('aria-label','Quitar sugerencia de '+u.nombre);
+      quitar.onclick=function(){
+        ocultar(u.id);tarjeta.remove();
+        if(!panel.fila.children.length)panel.cerrar();
+      };
+      tarjeta.append(perfil,motivo,agregar,quitar);
+      panel.fila.appendChild(tarjeta);
+    });
+    return panel.caja;
+  };
+});
 
 })();
 </script>
